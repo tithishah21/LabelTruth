@@ -1,7 +1,7 @@
 import cors from "cors";
 import "dotenv/config";
 import express from "express";
-import { analyzeIngredientText, type ScanAnalysis } from "@labeltruth/shared";
+import { analyzeIngredientText, mergeAiFindings, type ScanAnalysis } from "@labeltruth/shared";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { authMiddleware, requireAuth } from "./utils/middleware";
 import { generateToken, hashPassword, verifyPassword } from "./utils/auth";
@@ -27,14 +27,14 @@ import {
   isCacheExpired,
   type AlternativeSuggestion,
 } from "./utils/openFoodFacts";
-import { classifyIngredientsWithGemini } from "./utils/gemini";
+import { classifyUnknownIngredients, isGeminiConfigured, labelReadingToText, readLabelImage } from "./utils/gemini";
 
 const app = express();
 const port = Number(process.env.PORT ?? 4000);
 const prisma = new PrismaClient();
 
 app.use(cors());
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "12mb" }));
 app.use(authMiddleware);
 
 // ============ HEALTH CHECK ============
@@ -198,44 +198,9 @@ app.post("/api/scans/analyze", async (request, response) => {
   }
 
   try {
-    // Generic analysis (existing LabelTruth logic)
-    const genericAnalysis = analyzeIngredientText(labelText);
-
-    const unmatchedIngredients = genericAnalysis.ingredients.filter((ingredient) =>
-      !genericAnalysis.findings.some((finding) => finding.matchedTerm === ingredient || finding.name === ingredient)
-    );
-    const geminiResults = await classifyIngredientsWithGemini(unmatchedIngredients);
-    const geminiFindings = geminiResults.map((explanation, index) => {
-      const ingredient = explanation.ingredient || unmatchedIngredients[index] || explanation.label;
-      return {
-        id: `gemini-${ingredient.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`,
-        name: explanation.label || ingredient,
-        matchedTerm: ingredient,
-        category: explanation.category,
-        severity: explanation.severity,
-        summary: explanation.summary,
-        whyItMatters: explanation.whyItMatters,
-        tags: explanation.tags,
-      };
-    });
-
-    const aiFindings = geminiFindings.filter((finding): finding is NonNullable<typeof finding> => Boolean(finding));
-
-    const mergedFindings = [...genericAnalysis.findings, ...aiFindings];
-    const uniqueFindings = mergedFindings.filter((finding, index, list) => {
-      const key = `${finding.category}-${finding.name}-${finding.matchedTerm}`;
-      return list.findIndex((other) => `${other.category}-${other.name}-${other.matchedTerm}` === key) === index;
-    });
-
-    const enrichedAnalysis = {
-      ...genericAnalysis,
-      findings: uniqueFindings,
-      unknowns: uniqueFindings.filter((finding) => finding.category === "unknown"),
-      additives: uniqueFindings.filter((finding) => finding.category === "additive"),
-      hiddenSugars: uniqueFindings.filter((finding) => finding.category === "hidden-sugar"),
-      allergens: uniqueFindings.filter((finding) => finding.category === "allergen"),
-      ultraProcessedMarkers: uniqueFindings.filter((finding) => finding.category === "ultra-processed"),
-    };
+    // Rules first, then AI for whatever the rules did not recognise.
+    const enrichedAnalysis = await analyzeWithAi(labelText);
+    const genericAnalysis = enrichedAnalysis;
 
     let personalizedScore: number | undefined;
     let personalizedRating: string | undefined;
@@ -251,12 +216,13 @@ app.post("/api/scans/analyze", async (request, response) => {
 
       if (profile && (profile.allergies.length > 0 || profile.medicalCondition || profile.dietType)) {
         // Allergen matching
-        const allergenMatches = matchAllergens(genericAnalysis.ingredients, profile.allergies);
+        const allergenMatches = matchAllergens(genericAnalysis.ingredients, profile.allergies, genericAnalysis.findings);
 
         // Medical condition flags
         const medicalFindings = applyMedicalConditionFlags(
           genericAnalysis.ingredients,
-          profile.medicalCondition
+          profile.medicalCondition,
+          genericAnalysis.findings
         );
 
         // Diet type flags
@@ -284,7 +250,7 @@ app.post("/api/scans/analyze", async (request, response) => {
       }
     }
 
-    const analysisForStorage = enrichedAnalysis ?? genericAnalysis;
+    const analysisForStorage = enrichedAnalysis;
 
     // Store scan in database if user is authenticated
     let scanId: string | undefined;
@@ -315,7 +281,7 @@ app.post("/api/scans/analyze", async (request, response) => {
     // Return response
     response.json({
       scanId,
-      generic: enrichedAnalysis ?? genericAnalysis,
+      generic: enrichedAnalysis,
       personalized: request.user
         ? {
             score: personalizedScore,
@@ -547,44 +513,79 @@ app.post("/api/analyze-text", async (request, response) => {
     return;
   }
 
-  const genericAnalysis = analyzeIngredientText(text);
-  const unmatchedIngredients = genericAnalysis.ingredients.filter((ingredient) =>
-    !genericAnalysis.findings.some((finding) => finding.matchedTerm === ingredient || finding.name === ingredient)
-  );
-  const geminiResults = await classifyIngredientsWithGemini(unmatchedIngredients);
-  const geminiFindings = geminiResults.map((explanation, index) => {
-    const ingredient = explanation.ingredient || unmatchedIngredients[index] || explanation.label;
-    return {
-      id: `gemini-${ingredient.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`,
-      name: explanation.label || ingredient,
-      matchedTerm: ingredient,
-      category: explanation.category,
-      severity: explanation.severity,
-      summary: explanation.summary,
-      whyItMatters: explanation.whyItMatters,
-      tags: explanation.tags,
-    };
-  });
+  try {
+    response.json(await analyzeWithAi(text));
+  } catch (error) {
+    console.error("Guest analysis error:", error);
+    response.status(500).json({ error: "Analysis failed." });
+  }
+});
 
-  const aiFindings = geminiFindings.filter((finding): finding is NonNullable<typeof finding> => Boolean(finding));
-  const mergedFindings = [...genericAnalysis.findings, ...aiFindings];
-  const uniqueFindings = mergedFindings.filter((finding, index, list) => {
-    const key = `${finding.category}-${finding.name}-${finding.matchedTerm}`;
-    return list.findIndex((other) => `${other.category}-${other.name}-${other.matchedTerm}` === key) === index;
-  });
+// ============ LABEL IMAGE READING ============
+
+/**
+ * POST /api/ocr
+ * Body: { image: "data:image/jpeg;base64,..." }
+ * Reads the ingredient list from a label photo with Gemini vision.
+ * Returns 503 when AI is unavailable so the browser can fall back to on-device OCR.
+ */
+app.post("/api/ocr", async (request, response) => {
+  const image = typeof request.body?.image === "string" ? request.body.image : "";
+  const match = image.match(/^data:(image\/(?:jpeg|png|webp|heic|heif));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    response.status(400).json({ error: "Send a JPEG, PNG or WebP image as a base64 data URL." });
+    return;
+  }
+  if (!isGeminiConfigured()) {
+    response.status(503).json({ error: "AI label reading is not configured." });
+    return;
+  }
+
+  const reading = await readLabelImage(match[2], match[1]);
+  if (!reading) {
+    response.status(503).json({ error: "AI label reading is unavailable right now." });
+    return;
+  }
 
   response.json({
-    ...genericAnalysis,
-    findings: uniqueFindings,
-    unknowns: uniqueFindings.filter((finding) => finding.category === "unknown"),
-    additives: uniqueFindings.filter((finding) => finding.category === "additive"),
-    hiddenSugars: uniqueFindings.filter((finding) => finding.category === "hidden-sugar"),
-    allergens: uniqueFindings.filter((finding) => finding.category === "allergen"),
-    ultraProcessedMarkers: uniqueFindings.filter((finding) => finding.category === "ultra-processed"),
+    found: reading.found,
+    text: reading.found ? labelReadingToText(reading) : "",
+    confidence: reading.confidence,
+    model: reading.model,
   });
 });
 
 // ============ HELPER FUNCTIONS ============
+
+/**
+ * Analyze label text with the built-in rules, then ask the AI only about
+ * ingredients the rules did not recognise. If the AI is down, the rules result
+ * is returned unchanged (unknowns stay marked "needs verification").
+ */
+async function analyzeWithAi(text: string): Promise<ScanAnalysis> {
+  const base = analyzeIngredientText(text);
+  if (base.unknowns.length === 0) return base;
+
+  const verdicts = await classifyUnknownIngredients(base.unknowns.map((finding) => finding.matchedTerm));
+  if (verdicts.size === 0) return base;
+
+  const resolved = new Map(
+    [...verdicts].map(([key, verdict]) => [
+      key,
+      verdict.benign || verdict.category === "unknown"
+        ? null
+        : {
+            name: verdict.name,
+            category: verdict.category,
+            severity: verdict.severity,
+            summary: verdict.summary,
+            whyItMatters: verdict.whyItMatters,
+            tags: verdict.tags,
+          },
+    ])
+  );
+  return mergeAiFindings(base, resolved);
+}
 
 /**
  * Update exposure aggregates for "today" and "week" windows
