@@ -1,7 +1,6 @@
 import { useMemo, useState, useEffect } from "react";
 import { analyzeIngredientText, type RatingLevel, type ScanAnalysis } from "@labeltruth/shared";
 import { Camera, ClipboardCheck, FileImage, Loader2, RotateCcw, ScanLine, Wand2, LogOut, Settings, UserRound } from "lucide-react";
-import { recognize } from "tesseract.js";
 import { FindingCard } from "./components/FindingCard";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
@@ -15,6 +14,8 @@ import { FaqSection } from "./components/FaqSection";
 import { LoginPage } from "./pages/LoginPage";
 import { RegisterPage } from "./pages/RegisterPage";
 import { sampleLabel } from "./lib/sampleLabel";
+import { API_BASE } from "./lib/api";
+import { readLabel } from "./lib/ocr";
 import { HERO_COLLAGE, HERO_COLLAGE_ALT } from "./lib/heroImage";
 
 type OcrState = "idle" | "reading" | "success" | "error";
@@ -38,6 +39,7 @@ export function App() {
 
   // Scan state
   const [labelText, setLabelText] = useState("");
+  const currentLabelText = labelText;
   const [analysis, setAnalysis] = useState<ScanAnalysis | null>(null);
   const [personalized, setPersonalized] = useState<PersonalizedAnalysis>({});
   const [currentScanId, setCurrentScanId] = useState<string | null>(null);
@@ -57,7 +59,7 @@ export function App() {
   useEffect(() => {
     if (!token) return;
 
-    fetch("http://localhost:4000/api/profile", {
+    fetch(`${API_BASE}/api/profile`, {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((response) => (response.ok ? response.json() : null))
@@ -137,7 +139,8 @@ export function App() {
 
   // ============ SCAN HANDLERS ============
 
-  async function runAnalysis() {
+  async function runAnalysis(textOverride?: string) {
+    const labelText = textOverride ?? currentLabelText;
     if (!labelText.trim()) {
       setAnalysis(null);
       setPersonalized({});
@@ -148,7 +151,7 @@ export function App() {
     if (token) {
       // Authenticated: use API for personalized analysis
       try {
-        const response = await fetch("http://localhost:4000/api/scans/analyze", {
+        const response = await fetch(`${API_BASE}/api/scans/analyze`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -175,7 +178,7 @@ export function App() {
       }
     } else {
       try {
-        const response = await fetch("http://localhost:4000/api/analyze-text", {
+        const response = await fetch(`${API_BASE}/api/analyze-text`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text: labelText }),
@@ -211,61 +214,33 @@ export function App() {
 
   async function handleImageChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
+    event.target.value = ""; // allow re-uploading the same file
     if (!file) return;
 
-    const previewUrl = URL.createObjectURL(file);
-    setImagePreview(previewUrl);
+    setImagePreview(URL.createObjectURL(file));
     setOcrState("reading");
     setOcrMessage("Reading ingredients from the image...");
 
     try {
-      const result = await recognize(file, "eng");
-      const extractedText = extractIngredientText(result.data.text);
+      const result = await readLabel(file, setOcrMessage);
 
-      if (!extractedText) {
+      if (!result) {
         setOcrState("error");
-        setOcrMessage("Could not read ingredient text clearly. Try a sharper, closer photo.");
+        setOcrMessage("Could not find an ingredient list. Try a sharper, closer photo of just the ingredients, or type them in.");
         return;
       }
 
-      // Update state and trigger analysis via runAnalysis
-      setLabelText(extractedText);
+      setLabelText(result.text);
       setOcrState("success");
-      setOcrMessage(`Text extracted from image. Found ${extractedText.split(",").length} ingredients.`);
+      const reader = result.source === "ai" ? "Read with AI" : "Read on this device";
+      const caution = result.confidence < 70 ? " Some words may be wrong, so check the text below." : "";
+      setOcrMessage(`${reader}. Please check the text below and fix anything that looks wrong.${caution}`);
 
-      // Immediately run analysis
-      setTimeout(() => {
-        if (token) {
-          // Will use API with new labelText
-          runAnalysis();
-        } else {
-          // Guest analysis via backend so Gemini can enrich unknown ingredients
-          void (async () => {
-            try {
-              const response = await fetch("http://localhost:4000/api/analyze-text", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ text: extractedText }),
-              });
-              const data = await response.json();
-              if (response.ok) {
-                setAnalysis(data);
-                setPersonalized({});
-                return;
-              }
-            } catch {
-              // fallback below
-            }
-
-            const guestAnalysis = analyzeIngredientText(extractedText);
-            setAnalysis(guestAnalysis);
-            setPersonalized({});
-          })();
-        }
-      }, 100);
+      // Analyze the text we just read (not the previous textarea value).
+      await runAnalysis(result.text);
     } catch (error) {
       setOcrState("error");
-      setOcrMessage("OCR failed for this image. You can still paste the ingredient text manually.");
+      setOcrMessage("Could not read this image. You can still type or paste the ingredient text.");
       console.error(error);
     }
   }
@@ -405,7 +380,7 @@ export function App() {
                 <>
                   <FileImage size={30} aria-hidden="true" />
                   <span>Upload label image</span>
-                  <small>OCR fills ingredient text automatically</small>
+                  <small>AI reads the ingredient list for you</small>
                 </>
               )}
               <input accept="image/*" type="file" onChange={handleImageChange} />
@@ -435,7 +410,7 @@ export function App() {
               rows={9}
             />
 
-            <button className="primary-button" type="button" onClick={runAnalysis}>
+            <button className="primary-button" type="button" onClick={() => void runAnalysis()}>
               <Wand2 size={18} aria-hidden="true" />
               Analyze label
             </button>
@@ -574,26 +549,6 @@ export function App() {
       )}
     </div>
   );
-}
-
-function extractIngredientText(rawText: string): string {
-  const normalized = rawText
-    .replace(/[|]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (!normalized) return "";
-
-  const ingredientMatch = normalized.match(
-    /\bingredients?\b\s*[:\-]?\s*(.+?)(?=\b(?:contains|allergen|nutrition|nutritional|directions|storage|best before|net wt|manufactured|packed)\b|$)/i
-  );
-
-  const candidate = ingredientMatch?.[1] ?? normalized;
-  return candidate
-    .replace(/\bmay contain\b.*$/i, "")
-    .replace(/\bcontains\b.*$/i, "")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 function getFirstName(name: string | null): string {

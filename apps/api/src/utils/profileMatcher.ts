@@ -35,7 +35,7 @@ const ALLERGEN_MAPPINGS: Record<string, string[]> = {
  */
 const MEDICAL_CONDITION_FLAGS: Record<string, { keywords: string[]; reason: string }> = {
   diabetes: {
-    keywords: ["sugar", "high-fructose corn syrup", "hfcs", "dextrose", "maltodextrin", "glucose", "fructose", "sucrose", "honey", "syrup"],
+    keywords: ["sugar", "high fructose corn syrup", "hfcs", "dextrose", "maltodextrin", "glucose", "fructose", "sucrose", "honey", "syrup", "jaggery", "molasses", "maltose"],
     reason: "High sugar content may impact blood glucose levels",
   },
   hypertension: {
@@ -68,12 +68,12 @@ const DIET_TYPE_FLAGS: Record<string, { keywords: string[]; reason: string }> = 
 };
 
 /**
- * Normalize ingredient name for matching (same logic as shared)
+ * Normalize ingredient name for matching. Bracket contents are kept on purpose:
+ * "Emulsifier (Soy Lecithin)" must still match soy.
  */
 function normalizeTerm(input: string): string {
   return input
     .toLowerCase()
-    .replace(/\([^)]*\)/g, " ")
     .replace(/[^a-z0-9]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -91,9 +91,34 @@ function hasWordMatch(text: string, term: string): boolean {
  * Match a user's allergen profile against their parsed ingredients
  * Returns list of {allergen, matchedIngredients} tuples
  */
+/** Profile allergy id -> allergen ids in the shared ingredient database. */
+const PROFILE_TO_LEXICON: Record<string, string[]> = {
+  milk: ["allergen-milk"],
+  peanuts: ["allergen-peanut"],
+  "tree-nuts": ["allergen-tree-nut"],
+  wheat: ["allergen-gluten"],
+  soy: ["allergen-soy"],
+  eggs: ["allergen-egg"],
+  fish: ["allergen-fish"],
+  shellfish: ["allergen-crustacean", "allergen-mollusc"],
+  sesame: ["allergen-sesame"],
+  mustard: ["allergen-mustard"],
+};
+
+function findingTerms(finding: IngredientFinding): string[] {
+  const terms = finding.matchedTerm.split(" | ").map((term) => term.trim()).filter(Boolean);
+  return finding.tags.includes("may contain") ? terms.map((term) => `may contain: ${term}`) : terms;
+}
+
+/**
+ * Match a user's allergen profile against their parsed ingredients.
+ * `findings` (from the shared analyzer) adds matches the keyword list cannot see,
+ * such as "Contains: milk" statements, E-numbers and "may contain" warnings.
+ */
 export function matchAllergens(
   ingredients: string[],
-  allergyIds: string[]
+  allergyIds: string[],
+  findings: IngredientFinding[] = []
 ): ProfileMatch[] {
   const matches: ProfileMatch[] = [];
 
@@ -101,7 +126,10 @@ export function matchAllergens(
     const keywords = ALLERGEN_MAPPINGS[allergyId];
     if (!keywords) continue;
 
-    const matchedIngredients: string[] = [];
+    const lexiconIds = PROFILE_TO_LEXICON[allergyId] ?? [];
+    const matchedIngredients: string[] = findings
+      .filter((finding) => lexiconIds.some((id) => finding.id === id || finding.id === `${id}-trace`))
+      .flatMap(findingTerms);
     for (const ingredient of ingredients) {
       const normalizedIngredient = normalizeTerm(ingredient);
       for (const keyword of keywords) {
@@ -115,7 +143,7 @@ export function matchAllergens(
     if (matchedIngredients.length > 0) {
       matches.push({
         allergen: allergyId,
-        matchedIngredients,
+        matchedIngredients: [...new Set(matchedIngredients)],
       });
     }
   }
@@ -129,7 +157,8 @@ export function matchAllergens(
  */
 export function applyMedicalConditionFlags(
   ingredients: string[],
-  condition?: string | null
+  condition?: string | null,
+  findings: IngredientFinding[] = []
 ): IngredientFinding[] {
   if (!condition || !MEDICAL_CONDITION_FLAGS[condition]) {
     return [];
@@ -138,7 +167,30 @@ export function applyMedicalConditionFlags(
   const { keywords, reason } = MEDICAL_CONDITION_FLAGS[condition];
   const newFindings: IngredientFinding[] = [];
 
+  // For diabetes, every sugar the analyzer found counts, whatever it is called.
+  const sugarTerms =
+    condition === "diabetes"
+      ? new Set(
+          findings
+            .filter((finding) => finding.category === "hidden-sugar")
+            .flatMap((finding) => finding.matchedTerm.split(" | "))
+        )
+      : new Set<string>();
+
   for (const ingredient of ingredients) {
+    if (sugarTerms.has(ingredient)) {
+      newFindings.push({
+        id: `profile-${condition}-${normalizeTerm(ingredient).replaceAll(" ", "-")}`,
+        name: `Flagged for ${condition}`,
+        matchedTerm: ingredient,
+        category: "ultra-processed",
+        severity: "high",
+        summary: `Contains "${ingredient}", a sugar that can raise blood glucose.`,
+        whyItMatters: reason,
+        tags: ["personalized", "medical-condition"],
+      });
+      continue;
+    }
     const normalizedIngredient = normalizeTerm(ingredient);
     for (const keyword of keywords) {
       if (hasWordMatch(normalizedIngredient, keyword)) {
