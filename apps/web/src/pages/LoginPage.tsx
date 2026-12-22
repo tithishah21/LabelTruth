@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { LogIn, AlertCircle } from "lucide-react";
-import "../styles/auth.css";
+import { Loader2, LogIn } from "lucide-react";
+import { API_BASE } from "../lib/api";
+import { AuthLayout, FormError, NETWORK_ERROR, PasswordField } from "./AuthLayout";
 
 interface LoginProps {
   onLoginSuccess: (token: string, userId: string) => void;
@@ -13,83 +14,76 @@ export function LoginPage({ onLoginSuccess, onSwitchToRegister }: LoginProps) {
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
 
-  async function handleLogin(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleLogin(event: React.FormEvent) {
+    event.preventDefault();
     setError("");
     setIsLoading(true);
 
     try {
-      const response = await fetch("http://localhost:4000/api/auth/login", {
+      const response = await fetch(`${API_BASE}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: email.trim(), password }),
       });
-
       const data = await response.json();
 
       if (!response.ok) {
-        setError(data.error || "Login failed");
+        setError(data.error || "Login failed. Please try again.");
         setIsLoading(false);
         return;
       }
-
       onLoginSuccess(data.token, data.userId);
-    } catch (err) {
-      setError("Network error. Is the API running on localhost:4000?");
+    } catch {
+      setError(NETWORK_ERROR);
       setIsLoading(false);
     }
   }
 
   return (
-    <div className="auth-page">
-      <div className="auth-card">
-        <h1>LabelTruth</h1>
-        <p className="auth-tagline">Decode your ingredients.</p>
-
-        <form onSubmit={handleLogin} className="auth-form">
-          {error && (
-            <div className="error-banner">
-              <AlertCircle size={18} aria-hidden="true" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <label htmlFor="email">
-            Email
-            <input
-              id="email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              required
-              disabled={isLoading}
-            />
-          </label>
-
-          <label htmlFor="password">
-            Password
-            <input
-              id="password"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              required
-              disabled={isLoading}
-            />
-          </label>
-
-          <button type="submit" disabled={isLoading} className="auth-button">
-            <LogIn size={18} aria-hidden="true" />
-            {isLoading ? "Logging in..." : "Log In"}
+    <AuthLayout
+      title="Welcome back"
+      subtitle="Log in to scan labels and see results tuned to your health profile."
+      footer={
+        <>
+          New to LabelTruth?{" "}
+          <button type="button" className="link-button" onClick={onSwitchToRegister}>
+            Create an account
           </button>
-        </form>
+        </>
+      }
+    >
+      <form onSubmit={handleLogin} className="form-stack" noValidate={false}>
+        <FormError message={error} />
 
-        <p className="auth-footer">
-          Don't have an account? <button type="button" className="link-button" onClick={onSwitchToRegister}>Sign up</button>
-        </p>
-      </div>
-    </div>
+        <div className="field">
+          <label htmlFor="email">Email</label>
+          <input
+            id="email"
+            type="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder="you@example.com"
+            autoComplete="email"
+            autoFocus
+            required
+            disabled={isLoading}
+          />
+        </div>
+
+        <PasswordField
+          id="password"
+          label="Password"
+          value={password}
+          onChange={setPassword}
+          autoComplete="current-password"
+          disabled={isLoading}
+        />
+
+        <button type="submit" className="btn btn--primary btn--block" disabled={isLoading}>
+          {isLoading ? <Loader2 size={18} className="spin" aria-hidden="true" /> : <LogIn size={18} aria-hidden="true" />}
+          {isLoading ? "Logging in..." : "Log in"}
+        </button>
+      </form>
+    </AuthLayout>
   );
 }

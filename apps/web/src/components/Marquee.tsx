@@ -3,8 +3,8 @@ const MARQUEE_ITEMS = [
   "NO CAP JUST FACTS",
   "HIDDEN SUGARS EXPOSED",
   "ALLERGEN ALERTS",
-  "ADDITIVE CHECK",
-  "PLAIN-ENGLISH RESULTS"
+  "E-NUMBERS DECODED",
+  "PLAIN-ENGLISH RESULTS",
 ];
 
 export function Marquee() {
@@ -13,8 +13,8 @@ export function Marquee() {
   return (
     <div className="marquee" aria-hidden="true">
       <div className="marquee__track">
-        <span>{text}</span>
-        <span>{text}</span>
+        <span>{text}&nbsp;</span>
+        <span>{text}&nbsp;</span>
       </div>
     </div>
   );

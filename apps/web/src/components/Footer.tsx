@@ -5,10 +5,12 @@ export function Footer() {
     <footer className="site-footer" id="about">
       <div className="site-footer__inner">
         <div className="site-footer__brand">
-          <h2>LABEL*TRUTH</h2>
+          <h2>
+            LABEL<span>*</span>TRUTH
+          </h2>
           <p>
-            Your local spot for high-fidelity ingredient facts and low-fidelity jargon. Since 2026 but
-            feels like 1974.
+            Your local spot for high-fidelity ingredient facts and low-fidelity jargon. Since 2026 but feels like
+            1974.
           </p>
         </div>
         <div className="site-footer__cols">
@@ -16,13 +18,13 @@ export function Footer() {
             <h4>Nav</h4>
             <a href="#scan">Scan</a>
             <a href="#results">Results</a>
+            <a href="#tracking">Tracking</a>
             <a href="#faq">FAQ</a>
-            <a href="#top">Top</a>
           </div>
           <div className="site-footer__col">
             <h4>Data</h4>
-            <span>Local ingredient DB</span>
-            <span>OCR via Tesseract</span>
+            <span>600+ ingredient names</span>
+            <span>AI label reading</span>
             <span>No health claims</span>
           </div>
           <div className="site-footer__col">

@@ -50,6 +50,10 @@ app.get("/api/health", (_request, response) => {
  */
 app.post("/api/auth/register", async (request, response) => {
   const { email, password } = request.body;
+  const fullName =
+    typeof request.body?.fullName === "string" && request.body.fullName.trim()
+      ? request.body.fullName.trim().slice(0, 80)
+      : null;
 
   if (!email || !password) {
     response.status(400).json({ error: "Email and password are required." });
@@ -75,7 +79,7 @@ app.post("/api/auth/register", async (request, response) => {
 
     // Create empty health profile
     await prisma.healthProfile.create({
-      data: { userId: user.id },
+      data: { userId: user.id, fullName },
     });
 
     const token = generateToken(user.id, user.email);
@@ -299,51 +303,6 @@ app.post("/api/scans/analyze", async (request, response) => {
 });
 
 /**
- * GET /api/scans/:scanId
- * Retrieve a specific scan (authenticated users only, own scans)
- */
-app.get("/api/scans/:scanId", requireAuth, async (request, response) => {
-  const { scanId } = request.params;
-
-  try {
-    const scan = await prisma.scan.findUnique({
-      where: { id: scanId },
-      include: { alternatives: true },
-    });
-
-    if (!scan || scan.userId !== request.user!.userId) {
-      response.status(404).json({ error: "Scan not found." });
-      return;
-    }
-
-    response.json({
-      id: scan.id,
-      createdAt: scan.createdAt,
-      labelText: scan.labelText,
-      ingredients: scan.ingredients,
-      generic: {
-        findings: scan.genericFindings,
-        score: scan.genericScore,
-        rating: scan.genericRating,
-        verdict: scan.genericVerdict,
-      },
-      personalized: scan.personalizedScore
-        ? {
-            score: scan.personalizedScore,
-            rating: scan.personalizedRating,
-            verdict: scan.personalizedVerdict,
-            profileMatches: scan.profileMatches,
-          }
-        : null,
-      alternatives: scan.alternatives?.alternatives || [],
-    });
-  } catch (error) {
-    console.error("Scan fetch error:", error);
-    response.status(500).json({ error: "Failed to fetch scan." });
-  }
-});
-
-/**
  * GET /api/scans/history
  * List user's recent scans (with pagination)
  */
@@ -373,6 +332,46 @@ app.get("/api/scans/history", requireAuth, async (request, response) => {
   } catch (error) {
     console.error("History fetch error:", error);
     response.status(500).json({ error: "Failed to fetch history." });
+  }
+});
+
+/**
+ * GET /api/scans/:scanId
+ * Retrieve a specific scan (authenticated users only, own scans)
+ */
+app.get("/api/scans/:scanId", requireAuth, async (request, response) => {
+  const { scanId } = request.params;
+
+  try {
+    const scan = await prisma.scan.findUnique({
+      where: { id: scanId },
+      include: { alternatives: true },
+    });
+
+    if (!scan || scan.userId !== request.user!.userId) {
+      response.status(404).json({ error: "Scan not found." });
+      return;
+    }
+
+    response.json({
+      id: scan.id,
+      createdAt: scan.createdAt,
+      labelText: scan.labelText,
+      ingredients: scan.ingredients,
+      generic: savedScanToAnalysis(scan),
+      personalized: scan.personalizedScore
+        ? {
+            score: scan.personalizedScore,
+            rating: scan.personalizedRating,
+            verdict: scan.personalizedVerdict,
+            profileMatches: scan.profileMatches,
+          }
+        : null,
+      alternatives: scan.alternatives?.alternatives || [],
+    });
+  } catch (error) {
+    console.error("Scan fetch error:", error);
+    response.status(500).json({ error: "Failed to fetch scan." });
   }
 });
 
@@ -556,6 +555,38 @@ app.post("/api/ocr", async (request, response) => {
 });
 
 // ============ HELPER FUNCTIONS ============
+
+/** Rebuild the analysis shape the web app renders from a stored scan row. */
+function savedScanToAnalysis(scan: {
+  labelText: string;
+  normalizedText: string;
+  ingredients: string[];
+  genericFindings: Prisma.JsonValue;
+  genericScore: number;
+  genericRating: string;
+  genericVerdict: string;
+  genericQuickTake: string;
+}): ScanAnalysis {
+  const findings = (Array.isArray(scan.genericFindings) ? scan.genericFindings : []) as unknown as ScanAnalysis["findings"];
+  const byCategory = (category: string) => findings.filter((finding) => finding.category === category);
+  const parsed = analyzeIngredientText(scan.labelText);
+  return {
+    normalizedText: scan.normalizedText,
+    ingredients: scan.ingredients,
+    findings,
+    hiddenSugars: byCategory("hidden-sugar"),
+    allergens: byCategory("allergen"),
+    additives: byCategory("additive"),
+    ultraProcessedMarkers: byCategory("ultra-processed"),
+    unknowns: byCategory("unknown"),
+    score: scan.genericScore,
+    rating: scan.genericRating as ScanAnalysis["rating"],
+    verdict: scan.genericVerdict,
+    quickTake: scan.genericQuickTake,
+    declaredAllergens: parsed.declaredAllergens,
+    mayContain: parsed.mayContain,
+  };
+}
 
 /**
  * Analyze label text with the built-in rules, then ask the AI only about

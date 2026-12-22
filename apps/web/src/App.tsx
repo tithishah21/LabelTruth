@@ -1,120 +1,114 @@
-import { useMemo, useState, useEffect } from "react";
-import { analyzeIngredientText, type RatingLevel, type ScanAnalysis } from "@labeltruth/shared";
-import { Camera, ClipboardCheck, FileImage, Loader2, RotateCcw, ScanLine, Wand2, LogOut, Settings, UserRound } from "lucide-react";
-import { FindingCard } from "./components/FindingCard";
+import { useEffect, useState } from "react";
+import { analyzeIngredientText, type ScanAnalysis } from "@labeltruth/shared";
+import { Bot, Candy, FlaskConical, ShieldAlert, SlidersHorizontal } from "lucide-react";
+import { ExposureDashboard } from "./components/ExposureDashboard";
+import { Marquee } from "./components/Marquee";
+import { PhotoTips, RecentScans } from "./components/RecentScans";
+import { FaqSection } from "./components/FaqSection";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
-import { Marquee } from "./components/Marquee";
-import { TrafficLightBadge } from "./components/TrafficLightBadge";
-import { PersonalizedBadge, ProfileMatches, type ProfileMatch } from "./components/PersonalizedBadge";
-import { AlternativeSuggestions } from "./components/AlternativeSuggestions";
-import { ExposureDashboard } from "./components/ExposureDashboard";
 import { ProfileEditor } from "./components/ProfileEditor";
-import { FaqSection } from "./components/FaqSection";
+import { ResultsView } from "./components/ResultsView";
+import { ScanCard, type OcrState } from "./components/ScanCard";
 import { LoginPage } from "./pages/LoginPage";
 import { RegisterPage } from "./pages/RegisterPage";
-import { sampleLabel } from "./lib/sampleLabel";
 import { API_BASE } from "./lib/api";
 import { readLabel } from "./lib/ocr";
+import { sampleLabel } from "./lib/sampleLabel";
 import { HERO_COLLAGE, HERO_COLLAGE_ALT } from "./lib/heroImage";
+import { useScrollReveal } from "./lib/useScrollReveal";
+import {
+  ALLERGEN_OPTIONS,
+  DIET_TYPES,
+  MEDICAL_CONDITIONS,
+  labelFor,
+  type PersonalizedAnalysis,
+  type ProfileSummary,
+} from "./lib/types";
 
-type OcrState = "idle" | "reading" | "success" | "error";
 type AuthState = "login" | "register" | "app";
 
-interface PersonalizedAnalysis {
-  score?: number;
-  rating?: RatingLevel;
-  verdict?: string;
-  findings?: any[];
-  profileMatches?: ProfileMatch[];
-}
-
 export function App() {
-  // Auth state
-  const [authState, setAuthState] = useState<AuthState>("login");
+  // ---------------------------------------------------------------- auth
   const [token, setToken] = useState<string | null>(() => localStorage.getItem("token"));
   const [userId, setUserId] = useState<string | null>(() => localStorage.getItem("userId"));
-  const [fullName, setFullName] = useState<string | null>(() => localStorage.getItem("fullName"));
+  const [authState, setAuthState] = useState<AuthState>(() => (token && userId ? "app" : "login"));
+  const [profile, setProfile] = useState<ProfileSummary | null>(null);
   const [showProfileEditor, setShowProfileEditor] = useState(false);
+  const [isOnboarding, setIsOnboarding] = useState(false);
 
-  // Scan state
+  // ---------------------------------------------------------------- scan
   const [labelText, setLabelText] = useState("");
-  const currentLabelText = labelText;
   const [analysis, setAnalysis] = useState<ScanAnalysis | null>(null);
   const [personalized, setPersonalized] = useState<PersonalizedAnalysis>({});
   const [currentScanId, setCurrentScanId] = useState<string | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [ocrState, setOcrState] = useState<OcrState>("idle");
-  const [ocrMessage, setOcrMessage] = useState("Upload a clear ingredient label image.");
+  const [ocrMessage, setOcrMessage] = useState("");
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [exposureVersion, setExposureVersion] = useState(0);
 
-  // Determine which UI to show
   useEffect(() => {
-    if (!token || !userId) {
-      setAuthState("login");
-    } else {
-      setAuthState("app");
-    }
+    if (token && userId) setAuthState("app");
+    else setAuthState((current) => (current === "register" ? "register" : "login"));
   }, [token, userId]);
 
-  useEffect(() => {
-    if (!token) return;
+  useScrollReveal(authState === "app", analysis);
 
-    fetch(`${API_BASE}/api/profile`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((profile) => {
-        if (profile) {
-          const savedName = profile.fullName || null;
-          setFullName(savedName);
-          if (savedName) {
-            localStorage.setItem("fullName", savedName);
-          } else {
-            localStorage.removeItem("fullName");
-          }
-        }
-      })
-      .catch(() => undefined);
+  // Paste a screenshot anywhere on the page to scan it.
+  useEffect(() => {
+    if (authState !== "app") return;
+    function onPaste(event: ClipboardEvent) {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT")) return;
+      const file = [...(event.clipboardData?.files ?? [])].find((item) => item.type.startsWith("image/"));
+      if (file) {
+        event.preventDefault();
+        void handleFile(file);
+      }
+    }
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authState, token]);
+
+  useEffect(() => {
+    if (token) void loadProfile(token);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  const summaryStats = useMemo(
-    () => {
-      if (!analysis) {
-        return [
-          { label: "Ingredients", value: 0 },
-          { label: "Additives", value: 0 },
-          { label: "Sugars", value: 0 },
-          { label: "Allergens", value: 0 }
-        ];
+  async function loadProfile(currentToken: string) {
+    try {
+      const response = await fetch(`${API_BASE}/api/profile`, { headers: { Authorization: `Bearer ${currentToken}` } });
+      if (response.status === 401) {
+        handleLogout(); // expired session
+        return;
       }
-
-      return [
-        { label: "Ingredients", value: analysis.ingredients.length },
-        { label: "Additives", value: analysis.additives.length },
-        { label: "Sugars", value: analysis.hiddenSugars.length },
-        { label: "Allergens", value: analysis.allergens.length }
-      ];
-    },
-    [analysis]
-  );
-
-  const profileConflictTerms = useMemo(() => {
-    const terms = [
-      ...(personalized.profileMatches?.flatMap((match) => match.matchedIngredients) || []),
-      ...(personalized.findings?.map((finding) => finding.matchedTerm) || []),
-    ];
-    return new Set(terms.map((term) => term.toLowerCase().trim()));
-  }, [personalized]);
-
-  // ============ AUTH HANDLERS ============
+      if (!response.ok) return;
+      const data = await response.json();
+      setProfile({
+        fullName: data.fullName || null,
+        allergies: data.allergies || [],
+        medicalCondition: data.medicalCondition || null,
+        dietType: data.dietType || null,
+      });
+    } catch {
+      // Offline: the app still works, just without personalization details.
+    }
+  }
 
   function handleLoginSuccess(newToken: string, newUserId: string) {
     localStorage.setItem("token", newToken);
     localStorage.setItem("userId", newUserId);
     setToken(newToken);
     setUserId(newUserId);
-    setFullName(localStorage.getItem("fullName"));
     setAuthState("app");
+  }
+
+  function handleRegisterSuccess(newToken: string, newUserId: string) {
+    handleLoginSuccess(newToken, newUserId);
+    setIsOnboarding(true);
+    setShowProfileEditor(true);
   }
 
   function handleLogout() {
@@ -123,434 +117,294 @@ export function App() {
     localStorage.removeItem("fullName");
     setToken(null);
     setUserId(null);
+    setProfile(null);
+    setShowProfileEditor(false);
     setAuthState("login");
-    clearScanState();
+    clearScan();
   }
 
-  function clearScanState() {
+  // ---------------------------------------------------------------- scanning
+
+  function clearScan() {
     setLabelText("");
     setAnalysis(null);
     setPersonalized({});
     setCurrentScanId(null);
     setImagePreview(null);
     setOcrState("idle");
-    setOcrMessage("Upload a clear ingredient label image.");
+    setOcrMessage("");
   }
 
-  // ============ SCAN HANDLERS ============
-
-  async function runAnalysis(textOverride?: string) {
-    const labelText = textOverride ?? currentLabelText;
-    if (!labelText.trim()) {
-      setAnalysis(null);
-      setPersonalized({});
-      setCurrentScanId(null);
-      return;
-    }
-
-    if (token) {
-      // Authenticated: use API for personalized analysis
-      try {
-        const response = await fetch(`${API_BASE}/api/scans/analyze`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ labelText }),
-        });
-
-        const data = await response.json();
-
-        if (response.ok) {
-          setAnalysis(data.generic);
-          setPersonalized(data.personalized || {});
-          setCurrentScanId(data.scanId);
-        } else {
-          alert("Analysis failed: " + (data.error || "Unknown error"));
-        }
-      } catch (error) {
-        console.error("API error:", error);
-        // Fallback to guest analysis
-        const guestAnalysis = analyzeIngredientText(labelText);
-        setAnalysis(guestAnalysis);
-        setPersonalized({});
-      }
-    } else {
-      try {
-        const response = await fetch(`${API_BASE}/api/analyze-text`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: labelText }),
-        });
-
-        const data = await response.json();
-        if (response.ok) {
-          setAnalysis(data);
-          setPersonalized({});
-          setCurrentScanId(null);
-          return;
-        }
-      } catch {
-        // fallback below
-      }
-
-      const guestAnalysis = analyzeIngredientText(labelText);
-      setAnalysis(guestAnalysis);
-      setPersonalized({});
-      setCurrentScanId(null);
+  async function openSavedScan(scanId: string) {
+    if (!token) return;
+    try {
+      const response = await fetch(`${API_BASE}/api/scans/${scanId}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) return;
+      const data = await response.json();
+      clearScan();
+      setLabelText(data.labelText);
+      setAnalysis(data.generic);
+      setPersonalized(
+        data.personalized
+          ? {
+              score: data.personalized.score,
+              rating: data.personalized.rating,
+              verdict: data.personalized.verdict,
+              profileMatches: data.personalized.profileMatches ?? undefined,
+            }
+          : {}
+      );
+      setCurrentScanId(data.id);
+      scrollToResults();
+    } catch (error) {
+      console.error("Could not open saved scan:", error);
     }
   }
 
-  function resetDemo() {
-    setLabelText(sampleLabel);
-    setAnalysis(analyzeIngredientText(sampleLabel));
+  async function runAnalysis(textOverride?: string, options: { scroll?: boolean } = {}) {
+    const text = (textOverride ?? labelText).trim();
+    if (!text) return;
+
+    setIsAnalyzing(true);
+    try {
+      if (!token) throw new Error("Not logged in");
+      const response = await fetch(`${API_BASE}/api/scans/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ labelText: text }),
+      });
+      if (response.status === 401) {
+        handleLogout();
+        return;
+      }
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Analysis failed");
+      setAnalysis(data.generic);
+      setPersonalized(data.personalized || {});
+      setCurrentScanId(data.scanId ?? null);
+      setExposureVersion((version) => version + 1);
+    } catch (error) {
+      // Server unreachable: fall back to the same rules, run in the browser.
+      console.error("Analysis failed, using offline rules:", error);
+      setAnalysis(analyzeIngredientText(text));
+      setPersonalized({});
+      setCurrentScanId(null);
+    } finally {
+      setIsAnalyzing(false);
+      if (options.scroll !== false) scrollToResults();
+    }
+  }
+
+  async function handleFile(file: File) {
+    setImagePreview(URL.createObjectURL(file));
+    setAnalysis(null);
     setPersonalized({});
     setCurrentScanId(null);
-    setImagePreview(null);
-    setOcrState("idle");
-    setOcrMessage("Upload a clear ingredient label image.");
-  }
-
-  async function handleImageChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = ""; // allow re-uploading the same file
-    if (!file) return;
-
-    setImagePreview(URL.createObjectURL(file));
     setOcrState("reading");
-    setOcrMessage("Reading ingredients from the image...");
+    setOcrMessage("Reading the ingredient list...");
 
     try {
       const result = await readLabel(file, setOcrMessage);
-
       if (!result) {
         setOcrState("error");
-        setOcrMessage("Could not find an ingredient list. Try a sharper, closer photo of just the ingredients, or type them in.");
+        setOcrMessage("We couldn't find an ingredient list. Try a closer, sharper photo of just the ingredients, or type them in.");
         return;
       }
-
       setLabelText(result.text);
       setOcrState("success");
       const reader = result.source === "ai" ? "Read with AI" : "Read on this device";
-      const caution = result.confidence < 70 ? " Some words may be wrong, so check the text below." : "";
-      setOcrMessage(`${reader}. Please check the text below and fix anything that looks wrong.${caution}`);
-
-      // Analyze the text we just read (not the previous textarea value).
+      const caution = result.confidence < 70 ? " Some words may be off, so give the text a quick check." : "";
+      setOcrMessage(`${reader}.${caution}`);
       await runAnalysis(result.text);
     } catch (error) {
-      setOcrState("error");
-      setOcrMessage("Could not read this image. You can still type or paste the ingredient text.");
       console.error(error);
+      setOcrState("error");
+      setOcrMessage("We couldn't open that image. You can still paste the ingredients below.");
     }
   }
 
-  // ============ RENDER ============
+  function loadSample() {
+    clearScan();
+    setLabelText(sampleLabel);
+    void runAnalysis(sampleLabel);
+  }
 
-  // Show login page
+  function scrollToResults() {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() =>
+      document.getElementById("results")?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" })
+    );
+  }
+
+  // ---------------------------------------------------------------- render
+
   if (authState === "login") {
-    return (
-      <LoginPage
-        onLoginSuccess={handleLoginSuccess}
-        onSwitchToRegister={() => setAuthState("register")}
-      />
-    );
+    return <LoginPage onLoginSuccess={handleLoginSuccess} onSwitchToRegister={() => setAuthState("register")} />;
   }
-
-  // Show register page
   if (authState === "register") {
-    return (
-      <RegisterPage
-        onRegisterSuccess={handleLoginSuccess}
-        onSwitchToLogin={() => setAuthState("login")}
-      />
-    );
+    return <RegisterPage onRegisterSuccess={handleRegisterSuccess} onSwitchToLogin={() => setAuthState("login")} />;
   }
 
-  // Main app
+  const firstName = profile?.fullName?.trim().split(/\s+/)[0];
+  const profileChips = profile
+    ? [
+        ...profile.allergies.map((id) => `${labelFor(ALLERGEN_OPTIONS, id)} allergy`),
+        ...(profile.medicalCondition ? [labelFor(MEDICAL_CONDITIONS, profile.medicalCondition)] : []),
+        ...(profile.dietType ? [labelFor(DIET_TYPES, profile.dietType)] : []),
+      ]
+    : [];
+
   return (
-    <div className="app-shell" id="top">
-      <Header />
+    <div className="app" id="top">
+      <a className="skip-link" href="#scan">
+        Skip to scanner
+      </a>
+      <Header fullName={profile?.fullName ?? null} onEditProfile={() => setShowProfileEditor(true)} onLogout={handleLogout} />
 
-      {/* Auth bar */}
-      <div className="auth-bar">
-        <div className="auth-bar-content">
-          <span className="auth-user">
-            <UserRound size={18} strokeWidth={2.5} aria-hidden="true" />
-            <span>Hi, {getFirstName(fullName) || "there"}</span>
-          </span>
-          <div className="auth-bar-actions">
-            <button
-              className="icon-button"
-              onClick={() => setShowProfileEditor(true)}
-              title="Edit health profile"
-            >
-              <Settings size={20} aria-hidden="true" />
-            </button>
-            <button className="btn-logout" onClick={handleLogout}>
-              <LogOut size={18} aria-hidden="true" />
-              Log out
-            </button>
-          </div>
-        </div>
-      </div>
+      <main>
+        <section className="hero">
+          <div className="hero__copy">
+            <span className="eyebrow reveal-load" style={{ animationDelay: "0ms" }}>
+              {firstName ? `Hey ${firstName} · ` : ""}Ingredient label decoder
+            </span>
+            <h1 className="hero__title">
+              <span className="reveal-load" style={{ animationDelay: "80ms" }}>No cap, just</span>
+              <em className="hero-accent reveal-load" style={{ animationDelay: "200ms" }}>
+                Clarity
+              </em>
+            </h1>
+            <p className="hero__lede reveal-load" style={{ animationDelay: "320ms" }}>
+              Snap the ingredient list on any packet. LabelTruth finds every sugar, additive, allergen and
+              processing marker, and explains each one in plain English.
+            </p>
 
-      <Marquee />
+            <ul className="hero__checks reveal-load" style={{ animationDelay: "420ms" }}>
+              <li>
+                <Candy size={17} aria-hidden="true" /> 100+ names for sugar
+              </li>
+              <li>
+                <FlaskConical size={17} aria-hidden="true" /> E-numbers decoded
+              </li>
+              <li>
+                <ShieldAlert size={17} aria-hidden="true" /> 14 major allergens
+              </li>
+              <li>
+                <Bot size={17} aria-hidden="true" /> AI for the rest
+              </li>
+            </ul>
 
-      <section className="hero-split">
-        <div className="hero-split__copy">
-          <h1>
-            NO CAP, JUST
-            <br />
-            <em className="hero-accent">Clarity</em>
-          </h1>
-          <p>
-            Upload a label image or paste ingredients directly. Personalized analysis based on your
-            health profile: allergies, medical conditions, and diet preferences.
-          </p>
-          <div className="hero-split__actions">
-            <a className="btn-brutal btn-brutal--orange" href="#scan">
-              Scan Now
-            </a>
-            <button className="btn-brutal btn-brutal--outline" type="button" onClick={resetDemo}>
-              View Sample
-            </button>
-          </div>
-        </div>
-        <div className="hero-split__visual">
-          <div className="hero-collage" role="img" aria-label={HERO_COLLAGE_ALT}>
-            {HERO_COLLAGE.map((image) => (
-              <img
-                key={image.src}
-                className="hero-collage__photo"
-                src={image.src}
-                alt=""
-                style={{ objectPosition: image.objectPosition }}
-              />
-            ))}
-          </div>
-          <span className="hero-badge hero-badge--tl">#CleanLabel</span>
-          <span className="hero-badge hero-badge--tr">Lowkey Fire</span>
-          <span className="hero-badge hero-badge--circle">Fresh Scan Every Day</span>
-        </div>
-      </section>
-
-      <section className="vibe-band">
-        <div className="vibe-band__copy">
-          <h2>The vibe check is passed.</h2>
-          <p>
-            Serving 70s aesthetics with a modern twist. Personalized ingredient analysis powered by your health profile.
-          </p>
-          <a className="btn-brutal btn-brutal--black" href="#results">
-            See Results
-          </a>
-        </div>
-        <div className="vibe-band__visual">
-          <div className="vibe-band__rating">
-            <TrafficLightBadge
-              rating={personalized?.rating || analysis?.rating || "green"}
-              score={personalized?.score || analysis?.score || 0}
-            />
-            <strong>{personalized?.verdict || analysis?.verdict || "Waiting for a scan"}</strong>
-          </div>
-        </div>
-      </section>
-
-      <section className="workspace-section">
-        <div className="section-header">
-          <h2>Scan Breakdown</h2>
-        </div>
-
-        <div className="workspace-grid">
-          <div className="scan-panel" id="scan">
-            <div className="panel-heading">
-              <div>
-                <span>Step 1</span>
-                <h2>Capture label</h2>
-              </div>
-              <button className="icon-button" type="button" onClick={resetDemo} title="Reset demo">
-                <RotateCcw size={18} aria-hidden="true" />
+            <div className="hero__actions reveal-load" style={{ animationDelay: "520ms" }}>
+              <a className="btn-brutal btn-brutal--orange" href="#scan">
+                Scan a label
+              </a>
+              <button className="btn-brutal btn-brutal--outline" type="button" onClick={loadSample}>
+                Try a sample
               </button>
             </div>
-
-            <label className="upload-zone">
-              {imagePreview ? (
-                <img src={imagePreview} alt="Uploaded ingredient label preview" />
-              ) : (
-                <>
-                  <FileImage size={30} aria-hidden="true" />
-                  <span>Upload label image</span>
-                  <small>AI reads the ingredient list for you</small>
-                </>
-              )}
-              <input accept="image/*" type="file" onChange={handleImageChange} />
-            </label>
-
-            <div className={`ocr-status ocr-status--${ocrState}`} role="status">
-              {ocrState === "reading" ? (
-                <Loader2 size={17} aria-hidden="true" />
-              ) : (
-                <ScanLine size={17} aria-hidden="true" />
-              )}
-              <span>{ocrMessage}</span>
-            </div>
-
-            <div className="camera-placeholder">
-              <Camera size={20} aria-hidden="true" />
-              <span>Camera scanner lane reserved for mobile capture</span>
-            </div>
-
-            <label className="text-input-label" htmlFor="ingredients">
-              Ingredient text
-            </label>
-            <textarea
-              id="ingredients"
-              value={labelText}
-              onChange={(event) => setLabelText(event.target.value)}
-              rows={9}
-            />
-
-            <button className="primary-button" type="button" onClick={() => void runAnalysis()}>
-              <Wand2 size={18} aria-hidden="true" />
-              Analyze label
-            </button>
           </div>
 
-          <div className="results-panel" id="results">
-            <div className="panel-heading">
-              <div>
-                <span>Step 2</span>
-                <h2>Plain-English result</h2>
-              </div>
-              <ClipboardCheck size={22} aria-hidden="true" />
-            </div>
-
-            {/* Personalized badge */}
-            {analysis && (
-              <PersonalizedBadge
-                genericRating={analysis.rating}
-                personalizedRating={personalized?.rating}
-                profileMatches={personalized?.profileMatches}
-              />
-            )}
-
-            {/* Profile matches alert */}
-            {personalized?.profileMatches && (
-              <ProfileMatches matches={personalized.profileMatches} />
-            )}
-
-            {analysis ? (
-              <div className={`verdict-card verdict-card--${personalized?.rating || analysis.rating}`}>
-                <TrafficLightBadge
-                  rating={personalized?.rating || analysis.rating}
-                  score={personalized?.score || analysis.score}
+          <div className="hero__visual">
+            <div className="hero-collage" role="img" aria-label={HERO_COLLAGE_ALT}>
+              {HERO_COLLAGE.map((image, index) => (
+                <img
+                  key={image.src}
+                  className="hero-collage__photo"
+                  src={image.src}
+                  alt=""
+                  style={{ objectPosition: image.objectPosition, animationDelay: `${150 + index * 110}ms` }}
                 />
-                <h2>{personalized?.verdict || analysis.verdict}</h2>
-                <p>{analysis.quickTake}</p>
-              </div>
-            ) : (
-              <div className="empty-state">
-                No scan yet. Upload a label image or use the sample button to preview the product analysis flow.
-              </div>
-            )}
-
-            <div className="stats-grid">
-              {summaryStats.map((stat) => (
-                <div key={stat.label}>
-                  <strong>{stat.value}</strong>
-                  <span>{stat.label}</span>
-                </div>
               ))}
             </div>
-
-            {analysis && (
-              <div className="ingredient-strip">
-                {analysis.ingredients.map((ingredient) => (
-                  <span key={ingredient}>{ingredient}</span>
-                ))}
-              </div>
-            )}
-
-            {analysis ? (
-              <div className="findings-list">
-                {analysis.findings.length > 0 ? (
-                  analysis.findings.map((finding) => (
-                    <FindingCard
-                      key={`${finding.id}-${finding.matchedTerm}`}
-                      finding={finding}
-                      isProfileConflict={profileConflictTerms.has(finding.matchedTerm.toLowerCase().trim())}
-                    />
-                  ))
-                ) : (
-                  <div className="empty-state">
-                    No major flags found from the current local ingredient database.
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="empty-state">
-                Scan a product to see recognized ingredients, allergen flags, and plain-English explanations.
-              </div>
-            )}
-
-            {/* Personalized findings */}
-            {personalized?.findings && personalized.findings.length > 0 && (
-              <div className="personalized-findings">
-                <h3>Personal Profile Flags</h3>
-                {personalized.findings.map((finding) => (
-                  <FindingCard
-                    key={`${finding.id}-${finding.matchedTerm}`}
-                    finding={finding}
-                    isProfileConflict
-                  />
-                ))}
-              </div>
-            )}
-
-            {/* Alternatives suggestions */}
-            {currentScanId && analysis && (
-              <AlternativeSuggestions
-                scanId={currentScanId}
-                token={token!}
-                genericRating={analysis.rating}
-                personalizedRating={personalized?.rating}
-              />
-            )}
+            <span className="hero-badge hero-badge--tl">#CleanLabel</span>
+            <span className="hero-badge hero-badge--tr">Lowkey Fire</span>
+            <span className="hero-badge hero-badge--circle">
+              <span>Fresh scan every day</span>
+            </span>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* Exposure dashboard */}
-      <section className="exposure-section">
-        <div className="section-header">
-          <h2>Your Exposure Tracking</h2>
-        </div>
-        <ExposureDashboard token={token!} />
-      </section>
+        <Marquee />
 
-      <FaqSection />
+        <section className="section scan-section" aria-label="Scanner">
+          <ScanCard
+            labelText={labelText}
+            onLabelTextChange={setLabelText}
+            imagePreview={imagePreview}
+            ocrState={ocrState}
+            ocrMessage={ocrMessage}
+            isAnalyzing={isAnalyzing}
+            onFile={(file) => void handleFile(file)}
+            onAnalyze={() => void runAnalysis()}
+            onSample={loadSample}
+            onClear={clearScan}
+          />
+
+          <div className="scan-side">
+            <div className="profile-card" data-reveal>
+              <div className="profile-card__head">
+                <span className="eyebrow">Personalized for</span>
+                <button type="button" className="link-button" onClick={() => setShowProfileEditor(true)}>
+                  <SlidersHorizontal size={14} aria-hidden="true" />
+                  {profileChips.length > 0 ? "Edit" : "Set up"}
+                </button>
+              </div>
+              {profileChips.length > 0 ? (
+                <div className="pill-row">
+                  {profileChips.map((chip) => (
+                    <span className="pill" key={chip}>
+                      {chip}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted">No allergies, condition or diet set yet. Add them and every scan flags what matters to you.</p>
+              )}
+            </div>
+            <RecentScans token={token!} refreshKey={exposureVersion} activeScanId={currentScanId} onOpen={(id) => void openSavedScan(id)} />
+            <PhotoTips />
+          </div>
+        </section>
+
+        <ResultsView
+          analysis={analysis}
+          personalized={personalized}
+          profile={profile}
+          scanId={currentScanId}
+          token={token!}
+          onEditProfile={() => setShowProfileEditor(true)}
+        />
+
+        <section className="section section--band" id="tracking" aria-labelledby="tracking-title">
+          <div className="section__head">
+            <span className="eyebrow">Step 3</span>
+            <h2 id="tracking-title">Your exposure</h2>
+            <p>Running totals from everything you've scanned today and this week.</p>
+          </div>
+          <ExposureDashboard token={token!} refreshKey={exposureVersion} />
+        </section>
+
+        <FaqSection />
+      </main>
 
       <Footer />
 
-      {/* Profile editor modal */}
       {showProfileEditor && (
         <ProfileEditor
           token={token!}
-          onClose={() => setShowProfileEditor(false)}
-          onProfileSaved={(name) => {
-            setFullName(name);
-            if (name) {
-              localStorage.setItem("fullName", name);
-            } else {
-              localStorage.removeItem("fullName");
-            }
+          isOnboarding={isOnboarding}
+          onClose={() => {
+            setShowProfileEditor(false);
+            setIsOnboarding(false);
+          }}
+          onProfileSaved={(saved) => {
+            setProfile(saved);
+            if (saved.fullName) localStorage.setItem("fullName", saved.fullName);
+            else localStorage.removeItem("fullName");
+            // Re-score the current label against the updated profile.
+            if (analysis && labelText.trim()) void runAnalysis(undefined, { scroll: false });
           }}
         />
       )}
     </div>
   );
-}
-
-function getFirstName(name: string | null): string {
-  return name?.trim().split(/\s+/)[0] || "";
 }

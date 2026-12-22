@@ -1,255 +1,223 @@
-import { useState, useEffect } from "react";
-import { Save, AlertCircle, CheckCircle } from "lucide-react";
-import "../styles/profile.css";
-
-interface HealthProfile {
-  userId: string;
-  fullName?: string | null;
-  allergies: string[];
-  medicalCondition?: string | null;
-  dietType?: string | null;
-}
+import { useEffect, useRef, useState } from "react";
+import { Check, Loader2, Lock, Save, X } from "lucide-react";
+import { API_BASE } from "../lib/api";
+import { ALLERGEN_OPTIONS, DIET_TYPES, MEDICAL_CONDITIONS, type ProfileSummary } from "../lib/types";
+import { FormError } from "../pages/AuthLayout";
 
 interface ProfileEditorProps {
   token: string;
+  isOnboarding?: boolean;
   onClose: () => void;
-  onProfileSaved: (fullName: string | null) => void;
+  onProfileSaved: (profile: ProfileSummary) => void;
 }
 
-const ALLERGEN_OPTIONS = [
-  { id: "milk", label: "Milk/Dairy" },
-  { id: "peanuts", label: "Peanuts" },
-  { id: "tree-nuts", label: "Tree nuts" },
-  { id: "wheat", label: "Wheat" },
-  { id: "soy", label: "Soy" },
-  { id: "eggs", label: "Eggs" },
-  { id: "fish", label: "Fish" },
-  { id: "shellfish", label: "Shellfish" },
-  { id: "sesame", label: "Sesame" },
-  { id: "mustard", label: "Mustard" },
-];
-
-const MEDICAL_CONDITIONS = [
-  { id: "diabetes", label: "Diabetes" },
-  { id: "hypertension", label: "Hypertension" },
-];
-
-const DIET_TYPES = [
-  { id: "vegan", label: "Vegan" },
-  { id: "vegetarian", label: "Vegetarian" },
-  { id: "gluten-free", label: "Gluten-free" },
-  { id: "low-sodium", label: "Low-sodium" },
-];
-
-export function ProfileEditor({ token, onClose, onProfileSaved }: ProfileEditorProps) {
-  const [profile, setProfile] = useState<HealthProfile | null>(null);
+export function ProfileEditor({ token, isOnboarding = false, onClose, onProfileSaved }: ProfileEditorProps) {
   const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
 
-  // Local form state
-  const [selectedAllergies, setSelectedAllergies] = useState<string[]>([]);
-  const [fullName, setFullName] = useState(() => localStorage.getItem("fullName") || "");
-  const [selectedCondition, setSelectedCondition] = useState<string | null>(null);
-  const [selectedDiet, setSelectedDiet] = useState<string | null>(null);
+  const [fullName, setFullName] = useState("");
+  const [allergies, setAllergies] = useState<string[]>([]);
+  const [condition, setCondition] = useState<string | null>(null);
+  const [diet, setDiet] = useState<string | null>(null);
 
-  // Load current profile
+  const dialogRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
-    async function loadProfile() {
-      try {
-        const response = await fetch("http://localhost:4000/api/profile", {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-
+    let cancelled = false;
+    fetch(`${API_BASE}/api/profile`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(async (response) => {
         const data = await response.json();
-        if (!response.ok) {
-          throw new Error(data.error || "Failed to load profile");
-        }
-
-        setProfile(data);
+        if (!response.ok) throw new Error(data.error);
+        if (cancelled) return;
         setFullName(data.fullName || "");
-        if (data.fullName) {
-          localStorage.setItem("fullName", data.fullName);
-        } else {
-          localStorage.removeItem("fullName");
-        }
-        setSelectedAllergies(data.allergies || []);
-        setSelectedCondition(data.medicalCondition || null);
-        setSelectedDiet(data.dietType || null);
-      } catch (err) {
-        setError("Failed to load profile");
-      } finally {
-        setIsLoading(false);
-      }
-    }
-
-    loadProfile();
+        setAllergies(data.allergies || []);
+        setCondition(data.medicalCondition || null);
+        setDiet(data.dietType || null);
+      })
+      .catch(() => !cancelled && setError("We couldn't load your profile. You can still fill it in and save."))
+      .finally(() => !cancelled && setIsLoading(false));
+    return () => {
+      cancelled = true;
+    };
   }, [token]);
 
-  async function handleSave(e: React.FormEvent) {
-    e.preventDefault();
+  // Close on Escape, keep focus inside the dialog, and restore focus afterwards.
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    document.body.classList.add("no-scroll");
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+      if (event.key !== "Tab" || !dialogRef.current) return;
+      const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+      );
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.classList.remove("no-scroll");
+      previouslyFocused?.focus?.();
+    };
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!isLoading) dialogRef.current?.querySelector<HTMLElement>("input")?.focus();
+  }, [isLoading]);
+
+  async function handleSave(event: React.FormEvent) {
+    event.preventDefault();
     setError("");
-    setSuccess("");
-
+    setIsSaving(true);
     try {
-      const response = await fetch("http://localhost:4000/api/profile", {
+      const response = await fetch(`${API_BASE}/api/profile`, {
         method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          fullName,
-          allergies: selectedAllergies,
-          medicalCondition: selectedCondition,
-          dietType: selectedDiet,
-        }),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ fullName, allergies, medicalCondition: condition, dietType: diet }),
       });
-
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Failed to save profile");
-
-      const savedName = data.fullName || null;
-      setFullName(savedName || "");
-      onProfileSaved(savedName);
-      setSuccess("Profile saved!");
-      setTimeout(onClose, 1500);
-    } catch (err) {
-      setError("Failed to save profile");
+      if (!response.ok) throw new Error(data.error);
+      onProfileSaved({
+        fullName: data.fullName || null,
+        allergies: data.allergies || allergies,
+        medicalCondition: data.medicalCondition ?? condition,
+        dietType: data.dietType ?? diet,
+      });
+      setSaved(true);
+      window.setTimeout(onClose, 700);
+    } catch {
+      setError("Saving failed. Please try again.");
+      setIsSaving(false);
     }
   }
 
-  function toggleAllergen(allergenId: string) {
-    setSelectedAllergies((prev) =>
-      prev.includes(allergenId)
-        ? prev.filter((id) => id !== allergenId)
-        : [...prev, allergenId]
-    );
+  function toggleAllergy(id: string) {
+    setAllergies((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
   }
 
-  if (isLoading) return <div className="modal-overlay" onClick={onClose}><div className="modal-content"><p>Loading profile...</p></div></div>;
-
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-        <h2>Your Health Profile</h2>
-        <p className="modal-subtitle">Help us personalize your ingredient analysis</p>
-
-        <form onSubmit={handleSave} className="profile-form">
-          {error && (
-            <div className="error-banner">
-              <AlertCircle size={18} aria-hidden="true" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {success && (
-            <div className="success-banner">
-              <CheckCircle size={18} aria-hidden="true" />
-              <span>{success}</span>
-            </div>
-          )}
-
-          <label htmlFor="full-name">
-            Full name
-            <input
-              id="full-name"
-              type="text"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="Your name"
-              autoComplete="name"
-            />
-          </label>
-
-          {/* Allergies */}
-          <fieldset>
-            <legend>Allergies</legend>
-            <div className="checkbox-grid">
-              {ALLERGEN_OPTIONS.map((allergen) => (
-                <label key={allergen.id} className="checkbox-label">
-                  <input
-                    type="checkbox"
-                    checked={selectedAllergies.includes(allergen.id)}
-                    onChange={() => toggleAllergen(allergen.id)}
-                  />
-                  <span>{allergen.label}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          {/* Medical Condition */}
-          <fieldset>
-            <legend>Medical Condition (optional)</legend>
-            <div className="radio-group">
-              <label className="radio-label">
-                <input
-                  type="radio"
-                  name="condition"
-                  checked={selectedCondition === null}
-                  onChange={() => setSelectedCondition(null)}
-                />
-                <span>None</span>
-              </label>
-              {MEDICAL_CONDITIONS.map((condition) => (
-                <label key={condition.id} className="radio-label">
-                  <input
-                    type="radio"
-                    name="condition"
-                    value={condition.id}
-                    checked={selectedCondition === condition.id}
-                    onChange={() => setSelectedCondition(condition.id)}
-                  />
-                  <span>{condition.label}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          {/* Diet Type */}
-          <fieldset>
-            <legend>Diet Preference (optional)</legend>
-            <div className="radio-group">
-              <label className="radio-label">
-                <input
-                  type="radio"
-                  name="diet"
-                  checked={selectedDiet === null}
-                  onChange={() => setSelectedDiet(null)}
-                />
-                <span>None</span>
-              </label>
-              {DIET_TYPES.map((diet) => (
-                <label key={diet.id} className="radio-label">
-                  <input
-                    type="radio"
-                    name="diet"
-                    value={diet.id}
-                    checked={selectedDiet === diet.id}
-                    onChange={() => setSelectedDiet(diet.id)}
-                  />
-                  <span>{diet.label}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          <div className="modal-actions">
-            <button type="button" className="btn-secondary" onClick={onClose}>
-              Cancel
-            </button>
-            <button type="submit" className="btn-primary">
-              <Save size={18} aria-hidden="true" />
-              Save Profile
-            </button>
+    <div className="modal" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="modal__dialog" role="dialog" aria-modal="true" aria-labelledby="profile-title" ref={dialogRef}>
+        <div className="modal__head">
+          <div>
+            <span className="eyebrow">{isOnboarding ? "Welcome! One last step" : "Health profile"}</span>
+            <h2 id="profile-title">{isOnboarding ? "What should we watch for?" : "Your health profile"}</h2>
+            <p className="muted">
+              {isOnboarding
+                ? "Pick anything that applies. You can skip this and change it any time."
+                : "Every scan is checked against these. Change them whenever you like."}
+            </p>
           </div>
-        </form>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
 
-        <p className="privacy-note">
-          ⚠️ <strong>Privacy:</strong> Your health data is stored securely and never shared with third parties.
-        </p>
+        {isLoading ? (
+          <div className="modal__loading">
+            <Loader2 size={22} className="spin" aria-hidden="true" /> Loading your profile...
+          </div>
+        ) : (
+          <form onSubmit={handleSave} className="form-stack">
+            <FormError message={error} />
+
+            <div className="field">
+              <label htmlFor="profile-name">Name</label>
+              <input
+                id="profile-name"
+                type="text"
+                value={fullName}
+                onChange={(event) => setFullName(event.target.value)}
+                placeholder="Your name"
+                autoComplete="name"
+              />
+            </div>
+
+            <fieldset className="choice-group">
+              <legend>
+                Allergies <span className="field__optional">pick any</span>
+              </legend>
+              <div className="choice-grid">
+                {ALLERGEN_OPTIONS.map((option) => {
+                  const checked = allergies.includes(option.id);
+                  return (
+                    <label key={option.id} className={`choice${checked ? " choice--on" : ""}`}>
+                      <input type="checkbox" checked={checked} onChange={() => toggleAllergy(option.id)} />
+                      <span className="choice__box" aria-hidden="true">
+                        <Check size={13} />
+                      </span>
+                      {option.label}
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+
+            <SingleChoice legend="Health condition" name="condition" options={MEDICAL_CONDITIONS} value={condition} onChange={setCondition} />
+            <SingleChoice legend="Diet" name="diet" options={DIET_TYPES} value={diet} onChange={setDiet} />
+
+            <p className="privacy">
+              <Lock size={14} aria-hidden="true" />
+              Stored with your account only. Never shared, and never sent to the AI.
+            </p>
+
+            <div className="modal__actions">
+              <button type="button" className="btn btn--ghost" onClick={onClose}>
+                {isOnboarding ? "Skip for now" : "Cancel"}
+              </button>
+              <button type="submit" className="btn btn--primary" disabled={isSaving}>
+                {saved ? (
+                  <Check size={18} aria-hidden="true" />
+                ) : isSaving ? (
+                  <Loader2 size={18} className="spin" aria-hidden="true" />
+                ) : (
+                  <Save size={18} aria-hidden="true" />
+                )}
+                {saved ? "Saved" : isSaving ? "Saving..." : "Save profile"}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
+  );
+}
+
+interface SingleChoiceProps {
+  legend: string;
+  name: string;
+  options: { id: string; label: string }[];
+  value: string | null;
+  onChange: (value: string | null) => void;
+}
+
+function SingleChoice({ legend, name, options, value, onChange }: SingleChoiceProps) {
+  return (
+    <fieldset className="choice-group">
+      <legend>
+        {legend} <span className="field__optional">optional</span>
+      </legend>
+      <div className="segmented">
+        {[{ id: "", label: "None" }, ...options].map((option) => {
+          const checked = (value ?? "") === option.id;
+          return (
+            <label key={option.id || "none"} className={`segmented__item${checked ? " segmented__item--on" : ""}`}>
+              <input type="radio" name={name} checked={checked} onChange={() => onChange(option.id || null)} />
+              {option.label}
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
   );
 }

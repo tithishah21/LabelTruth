@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Lightbulb, Loader2, AlertCircle } from "lucide-react";
-import "../styles/alternatives.css";
+import { ArrowUpRight, Leaf } from "lucide-react";
+import { API_BASE } from "../lib/api";
 
 export interface Alternative {
   offId: string;
@@ -17,108 +17,67 @@ interface AlternativeSuggestionsProps {
   personalizedRating?: string;
 }
 
-export function AlternativeSuggestions({
-  scanId,
-  token,
-  genericRating,
-  personalizedRating,
-}: AlternativeSuggestionsProps) {
-  const [alternatives, setAlternatives] = useState<Alternative[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState("");
+export function AlternativeSuggestions({ scanId, token, genericRating, personalizedRating }: AlternativeSuggestionsProps) {
+  const [alternatives, setAlternatives] = useState<Alternative[] | null>(null);
+  const [error, setError] = useState(false);
 
-  // Only show alternatives if product is yellow or red
-  const shouldShowAlternatives =
-    genericRating === "yellow" || genericRating === "red" || personalizedRating === "yellow" || personalizedRating === "red";
+  const worthLooking = [genericRating, personalizedRating].some((rating) => rating === "yellow" || rating === "red");
 
   useEffect(() => {
-    if (!shouldShowAlternatives) return;
+    if (!worthLooking) return;
+    let cancelled = false;
+    setAlternatives(null);
+    setError(false);
+    fetch(`${API_BASE}/api/scans/${scanId}/alternatives`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((response) => (response.ok ? response.json() : Promise.reject()))
+      .then((data) => !cancelled && setAlternatives(data.alternatives || []))
+      .catch(() => !cancelled && setError(true));
+    return () => {
+      cancelled = true;
+    };
+  }, [scanId, token, worthLooking]);
 
-    async function loadAlternatives() {
-      setIsLoading(true);
-      setError("");
-
-      try {
-        const response = await fetch(`http://localhost:4000/api/scans/${scanId}/alternatives`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-
-        if (!response.ok) throw new Error("Failed to load");
-
-        const data = await response.json();
-        setAlternatives(data.alternatives || []);
-      } catch (err) {
-        setError("Could not load alternatives");
-      } finally {
-        setIsLoading(false);
-      }
-    }
-
-    loadAlternatives();
-  }, [scanId, token, shouldShowAlternatives]);
-
-  if (!shouldShowAlternatives) return null;
+  if (!worthLooking) return null;
 
   return (
-    <div className="alternatives-section">
-      <h3>
-        <Lightbulb size={22} aria-hidden="true" />
-        Healthier Alternatives
-      </h3>
+    <div className="alternatives">
+      <div className="alternatives__head">
+        <Leaf size={20} aria-hidden="true" />
+        <h3>Healthier swaps</h3>
+      </div>
 
-      {isLoading && (
-        <div className="loading">
-          <Loader2 className="spinner" aria-hidden="true" />
-          <p>Finding better options...</p>
+      {error ? (
+        <p className="muted">We couldn't load suggestions right now.</p>
+      ) : alternatives === null ? (
+        <div className="alternatives__grid">
+          <div className="skeleton-card skeleton-card--sm" />
+          <div className="skeleton-card skeleton-card--sm" />
+          <div className="skeleton-card skeleton-card--sm" />
         </div>
-      )}
-
-      {error && (
-        <div className="error">
-          <AlertCircle size={20} aria-hidden="true" />
-          <p>{error}</p>
-        </div>
-      )}
-
-      {!isLoading && !error && alternatives.length === 0 && (
-        <p className="no-alternatives">
-          No alternatives are available for this product yet. We&apos;re expanding the comparison database soon.
-        </p>
-      )}
-
-      {!isLoading && !error && alternatives.length > 0 && (
-        <div className="alternatives-grid">
+      ) : alternatives.length === 0 ? (
+        <p className="muted">No swaps found for this kind of product yet.</p>
+      ) : (
+        <div className="alternatives__grid">
           {alternatives.map((alt) => (
-            <div key={alt.offId} className="alternative-card">
-              <div className="alt-header">
-                <h4>{alt.name}</h4>
-                <span className="alt-score">
-                  {alt.score}% <small>healthier</small>
-                </span>
-              </div>
-
-              <div className="alt-category">{alt.category}</div>
-
-              <p className="alt-reason">✓ {alt.reason}</p>
-
-              <a
-                href={`https://world.openfoodfacts.org/product/${alt.offId}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="alt-link"
-              >
-                View on Open Food Facts →
-              </a>
-            </div>
+            <a
+              key={alt.offId}
+              className="alt"
+              href={`https://world.openfoodfacts.org/product/${alt.offId}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span className="alt__score">{alt.score}% better</span>
+              <strong>{alt.name}</strong>
+              <span className="alt__category">{alt.category}</span>
+              <span className="alt__reason">{alt.reason}</span>
+              <span className="alt__link">
+                Open Food Facts <ArrowUpRight size={14} aria-hidden="true" />
+              </span>
+            </a>
           ))}
         </div>
       )}
-
-      <p className="alternatives-disclaimer">
-        <small>
-          Alternatives sourced from Open Food Facts API. Scores based on Nutri-Score and NOVA processing levels.
-        </small>
-      </p>
+      <p className="alternatives__source">From Open Food Facts, ranked by Nutri-Score and NOVA processing level.</p>
     </div>
   );
 }

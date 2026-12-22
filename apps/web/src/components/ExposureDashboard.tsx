@@ -1,139 +1,130 @@
 import { useEffect, useState } from "react";
-import { TrendingUp, AlertCircle, Loader2 } from "lucide-react";
-import "../styles/dashboard.css";
+import { AlertCircle, Candy, CalendarDays, Factory, ShieldAlert, Sun } from "lucide-react";
+import { API_BASE } from "../lib/api";
+import { useCountUp } from "../lib/useScrollReveal";
+
+interface Window {
+  hiddenSugarGrams: number;
+  ultraProcessedCount: number;
+  allergenFlagCount: number;
+}
 
 interface ExposureSummary {
-  today: {
-    hiddenSugarGrams: number;
-    ultraProcessedCount: number;
-    allergenFlagCount: number;
-  };
-  week: {
-    hiddenSugarGrams: number;
-    ultraProcessedCount: number;
-    allergenFlagCount: number;
-  };
+  today: Window;
+  week: Window;
 }
 
 interface DashboardProps {
   token: string;
+  /** Bump to reload after a new scan. */
+  refreshKey: number;
 }
 
-export function ExposureDashboard({ token }: DashboardProps) {
+// WHO suggests keeping free sugars under ~50 g a day (ideally 25 g).
+const DAILY_SUGAR_GUIDE = 50;
+
+export function ExposureDashboard({ token, refreshKey }: DashboardProps) {
   const [summary, setSummary] = useState<ExposureSummary | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(false);
 
   useEffect(() => {
-    async function loadSummary() {
-      try {
-        const response = await fetch("http://localhost:4000/api/exposure/summary", {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-
-        if (!response.ok) throw new Error("Failed to load");
-
-        const data = await response.json();
-        setSummary(data);
-      } catch (err) {
-        setError("Failed to load exposure data");
-      } finally {
-        setIsLoading(false);
-      }
-    }
-
-    loadSummary();
-    // Refresh every 30 seconds
-    const interval = setInterval(loadSummary, 30000);
-    return () => clearInterval(interval);
-  }, [token]);
-
-  if (isLoading) {
-    return (
-      <div className="dashboard-card">
-        <Loader2 className="spinner" aria-hidden="true" />
-        <p>Loading your exposure data...</p>
-      </div>
-    );
-  }
+    let cancelled = false;
+    fetch(`${API_BASE}/api/exposure/summary`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((response) => (response.ok ? response.json() : Promise.reject()))
+      .then((data) => {
+        if (!cancelled) {
+          setSummary(data);
+          setError(false);
+        }
+      })
+      .catch(() => !cancelled && setError(true));
+    return () => {
+      cancelled = true;
+    };
+  }, [token, refreshKey]);
 
   if (error) {
     return (
-      <div className="dashboard-card error">
-        <AlertCircle size={24} aria-hidden="true" />
-        <p>{error}</p>
+      <div className="alert alert--info" data-reveal>
+        <AlertCircle size={20} aria-hidden="true" />
+        <p>We couldn't load your totals right now. They'll appear once the server is reachable.</p>
       </div>
     );
   }
 
   if (!summary) {
     return (
-      <div className="dashboard-card">
-        <p>No scan data yet. Start scanning to see your exposure summary.</p>
+      <div className="exposure">
+        <div className="exposure__card skeleton-card" />
+        <div className="exposure__card skeleton-card" />
       </div>
     );
   }
 
+  const nothingYet =
+    summary.week.hiddenSugarGrams + summary.week.ultraProcessedCount + summary.week.allergenFlagCount === 0;
+
   return (
-    <div className="dashboard-grid">
-      <div className="dashboard-section">
-        <h3>
-          <TrendingUp size={20} aria-hidden="true" />
-          Today's Exposure
-        </h3>
+    <>
+      <div className="exposure">
+        <ExposureCard title="Today" icon={<Sun size={20} aria-hidden="true" />} data={summary.today} showGuide />
+        <ExposureCard title="This week" icon={<CalendarDays size={20} aria-hidden="true" />} data={summary.week} />
+      </div>
+      <p className="exposure__note">
+        {nothingYet
+          ? "Scan a few products and your totals will build up here."
+          : "Sugar grams are estimates from the sugars we find (4–12 g each), not exact nutrition values."}
+      </p>
+    </>
+  );
+}
 
-        <div className="metric-grid">
-          <div className="metric">
-            <div className="metric-value">{summary.today.hiddenSugarGrams}g</div>
-            <div className="metric-label">Hidden sugars</div>
+function ExposureCard({ title, icon, data, showGuide = false }: { title: string; icon: React.ReactNode; data: Window; showGuide?: boolean }) {
+  const sugar = useCountUp(data.hiddenSugarGrams);
+  const processed = useCountUp(data.ultraProcessedCount);
+  const allergens = useCountUp(data.allergenFlagCount);
+  const percent = Math.min(100, Math.round((data.hiddenSugarGrams / DAILY_SUGAR_GUIDE) * 100));
+
+  return (
+    <div className="exposure__card" data-reveal>
+      <div className="exposure__head">
+        {icon}
+        <h3>{title}</h3>
+      </div>
+      <div className="metrics">
+        <div className="metric metric--sugar">
+          <Candy size={18} aria-hidden="true" />
+          <strong>
+            {sugar}
+            <small>g</small>
+          </strong>
+          <span>Est. added sugar</span>
+        </div>
+        <div className="metric metric--processed">
+          <Factory size={18} aria-hidden="true" />
+          <strong>{processed}</strong>
+          <span>Ultra-processed scans</span>
+        </div>
+        <div className="metric metric--allergen">
+          <ShieldAlert size={18} aria-hidden="true" />
+          <strong>{allergens}</strong>
+          <span>Allergen flags</span>
+        </div>
+      </div>
+      {showGuide && (
+        <div className="guide">
+          <div className="guide__labels">
+            <span>Sugar vs. a 50 g daily guide</span>
+            <b>{percent}%</b>
           </div>
-
-          <div className="metric">
-            <div className="metric-value">{summary.today.ultraProcessedCount}</div>
-            <div className="metric-label">Ultra-processed scans</div>
-          </div>
-
-          <div className="metric">
-            <div className="metric-value">{summary.today.allergenFlagCount}</div>
-            <div className="metric-label">Allergen flags</div>
+          <div className="guide__track">
+            <div
+              className={`guide__fill${percent >= 100 ? " guide__fill--over" : percent >= 60 ? " guide__fill--warn" : ""}`}
+              style={{ width: `${Math.max(2, percent)}%` }}
+            />
           </div>
         </div>
-
-        {summary.today.hiddenSugarGrams > 0 && (
-          <div className="insight">
-            💡 You've consumed approximately {summary.today.hiddenSugarGrams}g of hidden sugars today.
-            <br />
-            <small>Estimate based on scanned products with flagged sweeteners.</small>
-          </div>
-        )}
-      </div>
-
-      <div className="dashboard-section">
-        <h3>This Week's Trends</h3>
-
-        <div className="metric-grid">
-          <div className="metric">
-            <div className="metric-value">{summary.week.hiddenSugarGrams}g</div>
-            <div className="metric-label">Hidden sugars (total)</div>
-          </div>
-
-          <div className="metric">
-            <div className="metric-value">{summary.week.ultraProcessedCount}</div>
-            <div className="metric-label">Ultra-processed</div>
-          </div>
-
-          <div className="metric">
-            <div className="metric-value">{summary.week.allergenFlagCount}</div>
-            <div className="metric-label">Allergen flags</div>
-          </div>
-        </div>
-
-        {summary.week.ultraProcessedCount > 0 && (
-          <div className="insight">
-            📊 {summary.week.ultraProcessedCount} of your scans this week were flagged as ultra-processed.
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 }
